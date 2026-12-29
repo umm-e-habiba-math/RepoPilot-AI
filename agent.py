@@ -13,10 +13,6 @@ from google import genai
 
 from tools import build_repository_tools
 
-# Verified against Google Gemini API 2026 model lineup:
-# Primary: gemini/gemini-3.8-flash (stable flagship Flash)
-# Fallback 1: gemini/gemini-3.5-flash (deprecated in Studio UI, auto-routed by API to gemini-3.6-flash)
-# Fallback 2: gemini/gemini-3.5-flash-lite (stable high-throughput Flash-Lite)
 MODEL_CHAIN: list[str] = [
     "gemini/gemini-3.8-flash",
     "gemini/gemini-3.5-flash",
@@ -75,6 +71,18 @@ def _is_invalid_key_error(error_text: str) -> bool:
     )
 
 
+def _is_daily_quota_exhausted(error_text: str) -> bool:
+    lowered = error_text.lower()
+    return any(
+        marker in lowered
+        for marker in (
+            "requests per day",
+            "generaterequestsperday",
+            "free_tier_requests",
+        )
+    )
+
+
 def _is_transient_rate_or_overload(error_text: str) -> bool:
     lowered = error_text.lower()
     return any(
@@ -94,10 +102,11 @@ def _is_transient_rate_or_overload(error_text: str) -> bool:
 
 
 def _create_crewai_llm(model_name: str, api_key: str) -> LLM:
-    """Create a CrewAI LLM instance without deprecated Gemini 3.x sampling parameters."""
+    """Create a CrewAI LLM instance with internal retries disabled so fallback controls retries."""
     return LLM(
         model=model_name,
         api_key=api_key,
+        max_retries=0,
     )
 
 
@@ -129,7 +138,7 @@ def _run_crew_once(
         llm=llm,
         verbose=False,
         allow_delegation=False,
-        max_iter=6,
+        max_iter=5,
     )
 
     task = Task(
@@ -168,7 +177,7 @@ def execute_with_fallback(
     max_retries_per_model: int = 2,
     base_backoff_seconds: float = 1.5,
 ) -> tuple[str, str]:
-    """Execute RepositoryAnalystAgent with exponential backoff on 429/503 and model fallback."""
+    """Execute RepositoryAnalystAgent with exponential backoff on 429/503 and immediate fallback on daily quota."""
     if not api_key or not api_key.strip():
         raise AgentExecutionError("A valid Gemini API key is required.")
 
@@ -199,6 +208,10 @@ def execute_with_fallback(
                     raise AgentExecutionError(
                         "Invalid Gemini API key. Execution aborted without retrying."
                     ) from exc
+
+                # Skip sleeping/retrying if the daily free-tier quota is exhausted for this model
+                if _is_daily_quota_exhausted(safe_error):
+                    break
 
                 if _is_transient_rate_or_overload(safe_error):
                     if attempt < max_retries_per_model:
