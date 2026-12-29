@@ -1,0 +1,8 @@
+streamlit==1.69.0
+crewai[google-genai]==1.15.56
+google-genai>=1.40.0
+requests==2.32.3
+pymongo[srv]==4.11.1
+plotly==6.0.0
+pandas==2.2.3
+pydantic==2.11.7
